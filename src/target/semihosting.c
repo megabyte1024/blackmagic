@@ -791,8 +791,8 @@ int32_t semihosting_is_error(const semihosting_errno_e code)
 
 int32_t semihosting_heap_info(target_s *const target, const semihosting_s *const request)
 {
-	/* Extract where the write should occur to */
-	const target_addr_t block_taddr = request->r1;
+	/* Extract where the write should occur to. r1 has the address of a pointer to the block, not that of the block. */
+	const target_addr_t block_taddr = request->params[0];
 	/*
 	 * Write the heapinfo block to the target
 	 * See https://github.com/ARM-software/abi-aa/blob/main/semihosting/semihosting.rst#69sys_heapinfo-0x16

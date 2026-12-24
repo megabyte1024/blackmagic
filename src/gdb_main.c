@@ -273,8 +273,8 @@ int32_t gdb_main_loop(target_controller_s *const tc, const gdb_packet_s *const p
 			 * P packets are in the form P[reg]=<value> where [reg] is a hexadecimal-encoded register number
 			 * and <value> is a hexadecimal encoded value to write to the register. Seeing a register and
 			 * its value must be present, use tools like strtoul() and unhexify() to extract the value.
-			 * For now we only support 32-bit targets which have registers the same width, so constrain
-			 * the value buffer accordingly. If the `=` is missing it's an invalid packet.
+			 * Registers are up to 64 bits wide (double precision floating point ones), so constrain the
+			 * value buffer accordingly. If the `=` is missing it's an invalid packet.
 			 */
 			uint32_t reg;
 
@@ -284,15 +284,15 @@ int32_t gdb_main_loop(target_controller_s *const tc, const gdb_packet_s *const p
 				break;
 			}
 			const size_t value_length = strlen(rest) / 2U;
-			/* If the value is bigger than 4 bytes report error */
-			if (value_length > 4U) {
+			/* If the value is bigger than 8 bytes report error */
+			if (value_length > 8U) {
 				gdb_put_packet_error(0xffU);
 				break;
 			}
-			uint8_t value[4] = {0};
+			uint8_t value[8] = {0};
 			unhexify(value, rest, value_length);
-			/* Finally, write the converted value to the target */
-			if (target_reg_write(cur_target, reg, value, sizeof(value)) != 0)
+			/* Finally, write the converted value to the target, zero extending anything shorter than 32 bits */
+			if (target_reg_write(cur_target, reg, value, MAX(value_length, 4U)) != 0)
 				gdb_put_packet_ok();
 			else
 				gdb_put_packet_error(0xffU);
@@ -779,9 +779,10 @@ static void exec_v_cont(const char *packet, const size_t length)
 		/*
 		 * It is, so reply with what we support doing when receiving the command version of this packet.
 		 *
-		 * We support 'c' (continue), 'C' (continue + signal), and 's' (step) actions.
+		 * We support 'c' (continue), 'C' (continue + signal), 's' (step), and 'S' (step + signal) actions.
 		 * If we didn't support both 'c' and 'C', then GDB would disable vCont usage even though
-		 * 'C' doesn't make any sense in our context.
+		 * 'C' doesn't make any sense in our context. The same goes for 'S', which GDB uses to step on from
+		 * a fault. In both cases the signal is ignored.
 		 * See https://github.com/bminor/binutils-gdb/blob/de2efa143e3652d69c278dd1eb10a856593917c0/gdb/remote.c#L6526
 		 * for more details.
 		 *
@@ -800,6 +801,7 @@ static void exec_v_cont(const char *packet, const size_t length)
 	bool single_step = false;
 	switch (packet[1]) {
 	case 's': /* 's': Single step */
+	case 'S': /* 'S sig': Single step with signal */
 		single_step = true;
 		BMD_FALLTHROUGH
 	case 'c': /* 'c': Continue */

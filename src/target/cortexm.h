@@ -42,6 +42,7 @@ extern unsigned cortexm_wait_timeout;
 #define CORTEXM_DCRSR   (CORTEXM_SCS_BASE + 0xdf4U)
 #define CORTEXM_DCRDR   (CORTEXM_SCS_BASE + 0xdf8U)
 #define CORTEXM_DEMCR   (CORTEXM_SCS_BASE + 0xdfcU)
+#define CORTEXM_FPCCR   (CORTEXM_SCS_BASE + 0xf34U)
 
 /* Cache identification */
 #define CORTEXM_CLIDR  (CORTEXM_SCS_BASE + 0xd78U)
@@ -190,6 +191,13 @@ extern unsigned cortexm_wait_timeout;
 
 #define CORTEXM_XPSR_THUMB          (1U << 24U)
 #define CORTEXM_XPSR_EXCEPTION_MASK 0x0000001fU
+
+/* Bits of CONTROL, as part of the combined special register (DCRSR selector 0x14) which has it in the top byte */
+#define CORTEXM_SPECIAL_CONTROL_SPSEL (1U << 25U)
+#define CORTEXM_SPECIAL_CONTROL_FPCA  (1U << 26U)
+
+/* Saving the FPU registers to the exception frame is still pending */
+#define CORTEXM_FPCCR_LSPACT (1U << 0U)
 
 /* ICSR for ARMv8-M, the exception are the same as IPSR */
 #define CORTEXM_ICSR_VEC_PENDING(x) (((x) >> 12U) & 0x1ffU)

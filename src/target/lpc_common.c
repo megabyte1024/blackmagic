@@ -223,7 +223,8 @@ iap_status_e lpc_iap_call(target_s *const target, iap_result_s *const result, ia
 	platform_timeout_set(&timeout, 500);
 	/* Start the target and wait for it to halt again */
 	target_halt_resume(target, false);
-	while (!target_halt_poll(target, NULL)) {
+	target_halt_reason_e halt_reason;
+	while ((halt_reason = target_halt_poll(target, NULL)) == TARGET_HALT_RUNNING) {
 		if (full_erase)
 			target_print_progress(&timeout);
 		/* If after 500ms we've been unable to complete a PartID command, error out */
@@ -238,7 +239,7 @@ iap_status_e lpc_iap_call(target_s *const target, iap_result_s *const result, ia
 	/* Check if a fault occurred while executing the call */
 	uint32_t status = 0;
 	target_reg_read(target, CORTEX_REG_XPSR, &status, sizeof(status));
-	if (status & CORTEXM_XPSR_EXCEPTION_MASK) {
+	if (halt_reason == TARGET_HALT_FAULT || (status & CORTEXM_XPSR_EXCEPTION_MASK)) {
 		/*
 		 * Read back the program counter to determine the fault address
 		 * (cortexm_fault_unwind puts the frame back in registers for us)
@@ -251,7 +252,7 @@ iap_status_e lpc_iap_call(target_s *const target, iap_result_s *const result, ia
 
 		/* If the fault is not because of our break instruction at the end of the IAP sequence */
 		if (fault_address != (priv->iap_ram | 1U)) {
-			DEBUG_WARN("%s: Failure due to fault (%" PRIu32 ")\n", __func__, status & CORTEXM_XPSR_EXCEPTION_MASK);
+			DEBUG_WARN("%s: Failure due to fault\n", __func__);
 			DEBUG_WARN("\t-> Fault at %08" PRIx32 "\n", fault_address);
 			lpc_restore_state(target, priv->iap_ram, &saved_frame, saved_regs);
 			return IAP_STATUS_INVALID_COMMAND;

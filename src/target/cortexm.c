@@ -120,6 +120,20 @@ static const uint8_t regnum_cortex_mf[CORTEX_FLOAT_REG_COUNT] = {
 	0x58U, 0x59U, 0x5aU, 0x5bU, 0x5cU, 0x5dU, 0x5eU, 0x5fU, /* s24-s31 */
 };
 
+/* The numbers GDB uses for the registers after r0-r15, given by cortexm_build_target_description() */
+#define CORTEXM_GDB_REG_XPSR     25U /* Followed by msp and psp */
+#define CORTEXM_GDB_REG_PRIMASK  28U /* Followed by basepri, faultmask, and control */
+#define CORTEXM_GDB_REG_OPTIONAL 32U /* The TrustZone stack pointers, if any, and then fpscr and d0-d15, if any */
+
+#define CORTEXM_DOUBLE_REG_COUNT 16U
+
+/* Where to find a register: the (first) DCRSR selector, the position in there in bits, and the width in bytes */
+typedef struct cortexm_reg {
+	uint8_t selector;
+	uint8_t shift;
+	uint8_t width;
+} cortexm_reg_s;
+
 /*
  * Fields for Cortex-M special purpose registers, used in the generation of GDB's target description XML.
  * The general purpose registers r0-r12 and the vector floating point registers d0-d15 all follow a very
@@ -746,41 +760,106 @@ int cortexm_mem_write_aligned(target_s *target, target_addr_t dest, const void *
 	return target_check_error(target);
 }
 
-static int dcrsr_regnum(target_s *target, uint32_t reg)
+/*
+ * Work out where a register lives. Numbers up to CORTEX_REG_SPECIAL are the positions in the register block, which is
+ * what the rest of the code base uses. These are the same as GDB's for r0-r15. The numbers GDB uses for the others
+ * follow from the target description, see cortexm_build_target_description().
+ */
+static bool cortexm_reg_lookup(const target_s *const target, const uint32_t reg, cortexm_reg_s *const result)
 {
-	if (reg < CORTEXM_GENERAL_REG_COUNT)
-		return (int)regnum_cortex_m[reg];
-	size_t offset = CORTEXM_GENERAL_REG_COUNT;
+	result->shift = 0U;
+	result->width = 4U;
+	if (reg < CORTEXM_GENERAL_REG_COUNT) {
+		result->selector = regnum_cortex_m[reg];
+		return true;
+	}
+	/* There are no registers between the ones above and the xPSR */
+	if (reg < CORTEXM_GDB_REG_XPSR)
+		return false;
+	/* xpsr, msp, and psp */
+	if (reg < CORTEXM_GDB_REG_PRIMASK) {
+		result->selector = regnum_cortex_m[CORTEX_REG_XPSR + reg - CORTEXM_GDB_REG_XPSR];
+		return true;
+	}
+	/* primask, basepri, faultmask, and control are the bytes of a single register */
+	if (reg < CORTEXM_GDB_REG_OPTIONAL) {
+		result->selector = regnum_cortex_m[CORTEX_REG_SPECIAL];
+		result->shift = (reg - CORTEXM_GDB_REG_PRIMASK) * 8U;
+		result->width = 1U;
+		return true;
+	}
+	size_t offset = CORTEXM_GDB_REG_OPTIONAL;
 	if (target->target_options & CORTEXM_TOPT_TRUSTZONE) {
-		if (reg < offset + CORTEXM_TRUSTZONE_REG_COUNT)
-			return (int)regnum_cortex_m_trustzone[reg - offset];
+		if (reg < offset + CORTEXM_TRUSTZONE_REG_COUNT) {
+			result->selector = regnum_cortex_m_trustzone[reg - offset];
+			return true;
+		}
 		offset += CORTEXM_TRUSTZONE_REG_COUNT;
 	}
 	if (target->target_options & CORTEXM_TOPT_FLAVOUR_FLOAT) {
-		if (reg < offset + CORTEX_FLOAT_REG_COUNT)
-			return (int)regnum_cortex_mf[reg - offset];
+		/* fpscr */
+		if (reg == offset) {
+			result->selector = regnum_cortex_mf[0];
+			return true;
+		}
+		++offset;
+		/* d0-d15, each of which is a pair of the single precision registers */
+		if (reg < offset + CORTEXM_DOUBLE_REG_COUNT) {
+			result->selector = regnum_cortex_mf[1U + (reg - offset) * 2U];
+			result->width = 8U;
+			return true;
+		}
 	}
-	return -1;
+	return false;
+}
+
+static uint32_t cortexm_core_reg_read(target_s *const target, const uint32_t selector)
+{
+	target_mem32_write32(target, CORTEXM_DCRSR, selector);
+	return target_mem32_read32(target, CORTEXM_DCRDR);
+}
+
+static void cortexm_core_reg_write(target_s *const target, const uint32_t selector, const uint32_t value)
+{
+	target_mem32_write32(target, CORTEXM_DCRDR, value);
+	target_mem32_write32(target, CORTEXM_DCRSR, CORTEXM_DCRSR_REGWnR | selector);
 }
 
 static size_t cortexm_reg_read(target_s *target, uint32_t reg, void *data, size_t max)
 {
-	if (max < 4U)
+	cortexm_reg_s location;
+	if (!cortexm_reg_lookup(target, reg, &location) || max < location.width)
 		return 0;
-	uint32_t *reg_value = data;
-	target_mem32_write32(target, CORTEXM_DCRSR, dcrsr_regnum(target, reg));
-	*reg_value = target_mem32_read32(target, CORTEXM_DCRDR);
-	return 4U;
+	if (location.width == 1U) {
+		*(uint8_t *)data = (uint8_t)(cortexm_core_reg_read(target, location.selector) >> location.shift);
+		return location.width;
+	}
+	for (size_t offset = 0U; offset < location.width; offset += 4U) {
+		const uint32_t value = cortexm_core_reg_read(target, location.selector + offset / 4U);
+		memcpy((uint8_t *)data + offset, &value, sizeof(value));
+	}
+	return location.width;
 }
 
 static size_t cortexm_reg_write(target_s *target, uint32_t reg, const void *data, size_t max)
 {
-	if (max < 4U)
+	cortexm_reg_s location;
+	if (!cortexm_reg_lookup(target, reg, &location) || max < location.width)
 		return 0;
-	const uint32_t *reg_value = data;
-	target_mem32_write32(target, CORTEXM_DCRDR, *reg_value);
-	target_mem32_write32(target, CORTEXM_DCRSR, CORTEXM_DCRSR_REGWnR | dcrsr_regnum(target, reg));
-	return 4U;
+	if (location.width == 1U) {
+		/* Leave the other registers that share this one as they are */
+		uint32_t value = cortexm_core_reg_read(target, location.selector);
+		value &= ~(0xffU << location.shift);
+		value |= (uint32_t)*(const uint8_t *)data << location.shift;
+		cortexm_core_reg_write(target, location.selector, value);
+		return location.width;
+	}
+	for (size_t offset = 0U; offset < location.width; offset += 4U) {
+		uint32_t value;
+		memcpy(&value, (const uint8_t *)data + offset, sizeof(value));
+		cortexm_core_reg_write(target, location.selector + offset / 4U, value);
+	}
+	return location.width;
 }
 
 static uint32_t cortexm_pc_read(target_s *target)
@@ -1034,18 +1113,26 @@ static int cortexm_fault_unwind(target_s *target)
 			framesize += 4U;
 
 		if (spsel) {
-			regs[CORTEX_REG_SPECIAL] |= 0x4000000U;
+			regs[CORTEX_REG_SPECIAL] |= CORTEXM_SPECIAL_CONTROL_SPSEL;
 			regs[CORTEX_REG_SP] = regs[CORTEX_REG_PSP] += framesize;
 		} else
 			regs[CORTEX_REG_SP] = regs[CORTEX_REG_MSP] += framesize;
 
-		if (fpca)
-			regs[CORTEX_REG_SPECIAL] |= 0x2000000U;
+		if (fpca) {
+			regs[CORTEX_REG_SPECIAL] |= CORTEXM_SPECIAL_CONTROL_FPCA;
+			/*
+			 * The FPU registers still have their pre-exception values. If saving them to the exception frame was
+			 * deferred, call that off: the frame is gone, and something else may be in its place by then.
+			 */
+			const uint32_t fpccr = target_mem32_read32(target, CORTEXM_FPCCR);
+			target_mem32_write32(target, CORTEXM_FPCCR, fpccr & ~CORTEXM_FPCCR_LSPACT);
+		}
 
 		/*
-		 * FIXME: stack[7] contains xPSR when this is supported
-		 * although, if we caught the exception it will be unchanged
+		 * Restore the xPSR too, less the stack alignment marker. The core otherwise believes that it is still handling
+		 * the fault, as clearing the active exceptions below does not change the exception number in there.
 		 */
+		regs[CORTEX_REG_XPSR] = stack[7] & ~(1U << 9U);
 
 		/* Reset exception state to allow resuming from restored state. */
 		target_mem32_write32(target, CORTEXM_AIRCR, CORTEXM_AIRCR_VECTKEY | CORTEXM_AIRCR_VECTCLRACTIVE);
