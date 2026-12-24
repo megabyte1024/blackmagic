@@ -431,6 +431,7 @@ bool cortexm_probe(adiv5_access_port_s *ap)
 		DEBUG_WARN("Unhandled Cypress device\n");
 		break;
 	case JEP106_MANUFACTURER_INFINEON:
+		PROBE(xmc1000_probe);
 		DEBUG_WARN("Unhandled Infineon device\n");
 		break;
 	case JEP106_MANUFACTURER_NORDIC:
