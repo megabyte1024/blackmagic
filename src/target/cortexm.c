@@ -1075,19 +1075,26 @@ void cortexm_halt_resume(target_s *const target, const bool step)
 	target_mem32_write32(target, CORTEXM_DHCSR, dhcsr);
 }
 
-static int cortexm_fault_unwind(target_s *target)
+/* Check if we stopped because of a fault, as opposed to a core reset */
+static bool cortexm_check_fault(target_s *const target)
 {
+	/* ARMv6-M has no fault status registers. All faults are HardFaults there, so go by the active exception. */
+	if (target->target_options & CORTEXM_TOPT_FLAVOUR_V6M)
+		return CORTEXM_ICSR_VEC_ACTIVE(target_mem32_read32(target, CORTEXM_ICSR)) == CORTEXM_EXCEPTION_HARDFAULT;
+
 	/* Read the fault status registers */
-	uint32_t hfsr = target_mem32_read32(target, CORTEXM_HFSR);
-	uint32_t cfsr = target_mem32_read32(target, CORTEXM_CFSR);
+	const uint32_t hfsr = target_mem32_read32(target, CORTEXM_HFSR);
+	const uint32_t cfsr = target_mem32_read32(target, CORTEXM_CFSR);
 	/* Write them back to reset them */
 	target_mem32_write32(target, CORTEXM_HFSR, hfsr);
 	target_mem32_write32(target, CORTEXM_CFSR, cfsr);
-	/*
-	 * We check for FORCED in the HardFault Status Register or
-	 * for a configurable fault to avoid catching core resets
-	 */
-	if ((hfsr & CORTEXM_HFSR_FORCED) || cfsr) {
+	/* Look for FORCED in the HardFault Status Register, or for a configurable fault */
+	return (hfsr & CORTEXM_HFSR_FORCED) || cfsr;
+}
+
+static int cortexm_fault_unwind(target_s *target)
+{
+	if (cortexm_check_fault(target)) {
 		/* Unwind exception */
 		uint32_t regs[CORTEXM_MAX_REG_COUNT];
 		uint32_t stack[8];

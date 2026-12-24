@@ -203,6 +203,8 @@ extern unsigned cortexm_wait_timeout;
 #define CORTEXM_ICSR_VEC_PENDING(x) (((x) >> 12U) & 0x1ffU)
 #define CORTEXM_ICSR_VEC_ACTIVE(x)  (((x) >> 0U) & 0x1ffU)
 
+#define CORTEXM_EXCEPTION_HARDFAULT 3U
+
 bool cortexm_attach(target_s *target);
 void cortexm_detach(target_s *target);
 void cortexm_halt_resume(target_s *target, bool step);
