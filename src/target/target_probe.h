@@ -88,6 +88,7 @@ bool mspm0_probe(target_s *target);
 bool nrf51_probe(target_s *target);
 bool nrf54l_probe(target_s *target);
 bool nrf91_probe(target_s *target);
+bool pac55xx_probe(target_s *target);
 bool puya_probe(target_s *target);
 bool renesas_ra_probe(target_s *target);
 bool renesas_rz_probe(target_s *target);

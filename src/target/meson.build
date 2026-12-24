@@ -143,6 +143,7 @@ target_cortexar = declare_dependency(
 target_cortexm = declare_dependency(
 	sources: files(
 		'cortexm.c',
+		'pac55xx.c',
 		'xmc1000.c',
 	),
 	dependencies: target_cortex,
